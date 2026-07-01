@@ -6,6 +6,7 @@ import { stringify } from "yaml";
 import {
   detectOpenApi,
   getOpenApiEndpointDetails,
+  getOpenApiEndpointExecutionContext,
   listOpenApiEndpoints,
   searchOpenApiEndpoints,
 } from "../src/openapi.js";
@@ -677,6 +678,136 @@ describe("openapi discovery", () => {
       name: "period",
       in: "query",
     });
+  });
+
+  it("indexes an OpenAPI 3.1 search endpoint with API key auth", async () => {
+    const specUrl = "https://xquik.example.com/openapi.json";
+    const spec = {
+      openapi: "3.1.0",
+      info: {
+        title: "Xquik API",
+        version: "1.0",
+      },
+      servers: [{ url: "https://xquik.com" }],
+      paths: {
+        "/api/v1/x/tweets/search": {
+          get: {
+            operationId: "searchTweets",
+            summary: "Search tweets",
+            tags: ["Tweets"],
+            security: [{ apiKey: [] }, { oauthBearer: [] }, {}],
+            parameters: [
+              {
+                name: "q",
+                in: "query",
+                required: true,
+                schema: { type: "string" },
+              },
+              {
+                name: "queryType",
+                in: "query",
+                schema: {
+                  type: "string",
+                  enum: ["Latest", "Top"],
+                  default: "Latest",
+                },
+              },
+              {
+                name: "sinceTime",
+                in: "query",
+                schema: { type: "string" },
+              },
+              {
+                name: "limit",
+                in: "query",
+                schema: {
+                  type: "integer",
+                  default: 20,
+                  maximum: 200,
+                },
+              },
+            ],
+            responses: {
+              "200": {
+                description: "Search results",
+              },
+            },
+          },
+        },
+      },
+      components: {
+        securitySchemes: {
+          apiKey: {
+            type: "apiKey",
+            in: "header",
+            name: "x-api-key",
+          },
+          oauthBearer: {
+            type: "http",
+            scheme: "bearer",
+          },
+        },
+      },
+    };
+
+    installFetchMock({
+      [specUrl]: jsonResponse(spec, specUrl),
+    });
+
+    const summary = await detectOpenApi(specUrl);
+    expect(summary.apiTitle).toBe("Xquik API");
+    expect(summary.endpointCount).toBe(1);
+    expect(summary.tags).toEqual(["Tweets"]);
+
+    const detail = await getOpenApiEndpointDetails(
+      specUrl,
+      "GET",
+      "/api/v1/x/tweets/search?queryType=Top",
+    );
+    expect(detail.endpoint).toMatchObject({
+      method: "GET",
+      path: "/api/v1/x/tweets/search",
+      operationId: "searchTweets",
+      security: ["apiKey", "oauthBearer"],
+    });
+    expect(detail.endpoint.parameters.map((parameter) => parameter.name)).toEqual([
+      "q",
+      "queryType",
+      "sinceTime",
+      "limit",
+    ]);
+    expect(detail.endpoint.parameters[1]).toMatchObject({
+      name: "queryType",
+      in: "query",
+      required: false,
+    });
+
+    const execution = await getOpenApiEndpointExecutionContext(
+      specUrl,
+      "GET",
+      "/api/v1/x/tweets/search",
+    );
+    expect(execution.baseUrl).toBe("https://xquik.com/");
+    expect(execution.securityRequirements).toEqual([
+      ["apiKey"],
+      ["oauthBearer"],
+      [],
+    ]);
+    expect(execution.securitySchemes).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "apiKey",
+          type: "apiKey",
+          in: "header",
+          parameterName: "x-api-key",
+        }),
+        expect.objectContaining({
+          name: "oauthBearer",
+          type: "http",
+          scheme: "bearer",
+        }),
+      ]),
+    );
   });
 
   it("searches endpoints from cached server-side index using specId", async () => {
